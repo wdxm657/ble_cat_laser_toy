@@ -2858,8 +2858,8 @@ void app_radar_task_power_schedule(void)
         //     BLE_LOG_D("HUNT: CELEBRATE -> SUCCESS! target entered prey zone");
         // }
 
-        /* The prey currently has no standalone vibration field. Detecting a
-         * WM_LT_TOY advertisement during this window means it was captured. */
+        /* The scanner only latches WM_LT_TOY advertisements whose qualified-
+         * vibration flag is set. */
         if (!g_hunt_success && app_prey_ble_is_detected())
         {
             g_hunt_success = 1;

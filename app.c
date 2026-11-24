@@ -731,6 +731,7 @@ static void cache_esample_adv(event_adv_report_t *pa)
     u8 name_match = 0;
     int battery_low = -1;
     int power_on = -1;
+    int vibrating = -1;
 
     if (pa->len > sizeof(s_esample_adv.data) ||
         pa->event_type == ADV_REPORT_EVENT_TYPE_SCAN_RSP)
@@ -759,22 +760,24 @@ static void cache_esample_adv(event_adv_report_t *pa)
         {
             name_match = 1;
         }
-        else if (type == DT_MANUFACTURER_SPECIFIC_DATA && value_len >= 4 &&
+        else if (type == DT_MANUFACTURER_SPECIFIC_DATA && value_len >= 5 &&
                  value[0] == 0xFF && value[1] == 0xFF)
         {
             power_on = value[2] ? 1 : 0;
             battery_low = value[3] ? 1 : 0;
+            vibrating = value[4] ? 1 : 0;
         }
         index += len + 1;
     }
 
-    if (!name_match || power_on < 0 || battery_low < 0)
+    /* Ignore idle advertisements. Only a qualified vibration emitted by the
+     * prey is a valid capture indication. Older packets without this field
+     * are deliberately ignored as well. */
+    if (!name_match || power_on < 0 || battery_low < 0 || vibrating != 1)
     {
         return;
     }
 
-    /* The prey currently has no separate vibration field. Receiving a
-     * WM_LT_TOY advertisement is itself the capture indication. */
     s_prey_ble_detected = 1;
 
     app_vib_data_update(pa->mac, (s8)pa->data[pa->len],
