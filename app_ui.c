@@ -58,6 +58,7 @@ void app_enter_ota_mode(void)
  */
 void app_ota_result(int result)
 {
+    app_adc_dbg_bat_percent_save_to_flash();
     if (result == OTA_SUCCESS)
     {  // OTA success
         BLE_LOG_D("[APP][OTA] SUCCESSF");
