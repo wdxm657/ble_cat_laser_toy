@@ -9,7 +9,7 @@
 #define APP_ADC_SAMPLE_INTERVAL_US       10000u
 #define APP_ADC_REPORT_INTERVAL_US       250000u
 #define APP_BAT_DISCHARGE_STEP_S         48u * 1000000u
-#define APP_BAT_CHARGE_STEP_S            5u * 1000000u
+#define APP_BAT_CHARGE_STEP_S            30u * 1000000u
 #define APP_BAT_PERCENT_STABLE_US        5000000u
 #define APP_BAT_FLASH_SAVE_INTERVAL_US   30000000u
 #define APP_BAT_PERCENT_DEFAULT_NO_FLASH 100u
@@ -234,6 +234,7 @@ static u8 app_adc_dbg_bat_percent_load_from_flash(u8 *percent_out)
 
 void app_adc_dbg_bat_percent_save_to_flash(void)
 {
+    BLE_LOG_D("app_adc_dbg_bat_percent_save_to_flash %d", s_bat_percent);
     bat_percent_flash_t stored;
     stored.magic       = BAT_PERCENT_FLASH_MAGIC;
     stored.percent     = s_bat_percent;
@@ -666,8 +667,8 @@ void app_adc_dbg_poll(void)
         if (clock_time_exceed(s_bat_flash_save_tick, 1000000))
         {
             last_s_bat_percent = s_bat_percent;
-            // BLE_LOG_D("bat=%d bat_pc=%d is_char=%d bat_raw=%d", mv_bat_avg, s_bat_percent, is_charging, bat_percent_raw);
-            // BLE_LOG_D("ntc=%d NTC_R=%d(ohm) T=%dC", mv_ntc_avg, ntc_res_10ohm, ntc_temp_c);
+            BLE_LOG_D("bat=%d bat_pc=%d is_char=%d bat_raw=%d", mv_bat_avg, s_bat_percent, is_charging, bat_percent_raw);
+            BLE_LOG_D("ntc=%d NTC_R=%d(ohm) T=%dC", mv_ntc_avg, ntc_res_10ohm, ntc_temp_c);
             s_bat_flash_save_tick = now;
         }
         if (first_5ms_flag)
