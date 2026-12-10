@@ -30,6 +30,7 @@ enum{
 enum{
     CTRL_CMD_POWER_CTRL = 0x12,   // power on/off for auto play
     CTRL_CMD_STATUS_GET = 0x13,   // get device status (power/boundary/height)
+    CTRL_CMD_BATTERY_TEMP_GET = 0x14,   // query and report latest battery temperature
 
     CTRL_CMD_MOTOR_CTRL      = 0x20,   // 2-axis motor control (target/speed/query/stop)
     CTRL_CMD_MOTOR_SET_ZERO  = 0x21,   // set motor logical zero (origin)

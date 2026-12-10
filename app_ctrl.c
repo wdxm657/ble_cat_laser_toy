@@ -44,6 +44,10 @@ static u8  g_power_off_cooldown_active = 0;
 extern u8 customCtrlLogCCC[2];
 
 #define POWER_CTRL_COOLDOWN_US 30000000u  / 3  // 10s
+#define BATTERY_TEMP_REPORT_INTERVAL_US 60000000u
+
+static u8  s_battery_temp_report_active;
+static u32 s_battery_temp_report_tick;
 
 static volatile u8  s_ctrl_reboot_pending = 0;
 static volatile u32 s_ctrl_reboot_tick    = 0;
@@ -486,7 +490,7 @@ int app_ctrl_send(u8 msgType, u8 cmdId, u8 seq, u8 *payload, u16 payloadLen)
         blc_gatt_pushHandleValueNotify(BLS_CONN_HANDLE, CUSTOM_COUNTER_READ_DP_H, g_ctrlTxBuf, totalLen);
     }
     /* 缓存 RSP 帧用于重复 seq 重发 */
-    if (msgType == CTRL_MSG_TYPE_RSP)
+    if (msgType == CTRL_MSG_TYPE_RSP && cmdId != CTRL_CMD_BATTERY_TEMP_GET)
     {
         resp_cache_save(g_ctrlTxBuf, (u8)totalLen, seq);
     }
@@ -1288,7 +1292,7 @@ static int app_ctrl_handle_radar_track_speed(u8 seq, u8 *payload, u16 len)
 /** 固件版本号（大端：MAJOR.MINOR.PATCH） */
 #define APP_FIRMWARE_VERSION_MAJOR 1
 #define APP_FIRMWARE_VERSION_MINOR 0
-#define APP_FIRMWARE_VERSION_PATCH 66
+#define APP_FIRMWARE_VERSION_PATCH 68
 #define APP_FIRMWARE_VERSION       ((APP_FIRMWARE_VERSION_MAJOR << 16) | (APP_FIRMWARE_VERSION_MINOR << 8) | APP_FIRMWARE_VERSION_PATCH)
 
 
@@ -1548,6 +1552,41 @@ static int app_ctrl_handle_factory_test_enter(u8 seq, u8 *payload, u16 len)
     return 0;
 }
 
+static void app_ctrl_send_battery_temp(u8 msg_type, u8 seq)
+{
+    if (!app_adc_dbg_is_ntc_temp_valid())
+    {
+        u8 status = CTRL_STATUS_NO_DATA;
+        app_ctrl_send(msg_type, CTRL_CMD_BATTERY_TEMP_GET, seq, &status, sizeof(status));
+        return;
+    }
+
+    u8 payload[] = {CTRL_STATUS_OK, (u8)app_adc_dbg_get_ntc_temp_c()};
+    app_ctrl_send(msg_type, CTRL_CMD_BATTERY_TEMP_GET, seq, payload, sizeof(payload));
+}
+
+static void app_ctrl_battery_temp_report_task(void)
+{
+    if (!(blc_ll_getCurrentState() & BLS_LINK_STATE_CONN))
+    {
+        s_battery_temp_report_active = 0;
+        return;
+    }
+
+    if (!s_battery_temp_report_active)
+    {
+        s_battery_temp_report_active = 1;
+        s_battery_temp_report_tick = clock_time();
+        return;
+    }
+
+    if (clock_time_exceed(s_battery_temp_report_tick, BATTERY_TEMP_REPORT_INTERVAL_US))
+    {
+        s_battery_temp_report_tick = clock_time();
+        app_ctrl_send_battery_temp(CTRL_MSG_TYPE_EVENT, g_ctrlSeq++);
+    }
+}
+
 // ----------------------- public APIs -----------------------
 static int app_ctrl_handle_vib_data_get(u8 seq, u8 *payload, u16 len)
 {
@@ -1596,6 +1635,7 @@ void app_ctrl_init(void)
 
 void app_ctrl_on_ble_connected(void)
 {
+    s_battery_temp_report_active = 0;
 #if (UI_RADAR_ENABLE)
     BLE_LOG_D("app_ctrl_on_ble_connected");
     g_play_record_delay_active     = 1;
@@ -1614,6 +1654,7 @@ void app_ctrl_notify_play_record_changed(void)
 void app_ctrl_task(void)
 {
     app_ctrl_power_cooldown_task();
+    app_ctrl_battery_temp_report_task();
 
 #if (UI_RADAR_ENABLE)
     u32 now = clock_time();
@@ -1709,6 +1750,21 @@ void app_ctrl_onRx(u8 *data, u16 len)
     if (msgType != CTRL_MSG_TYPE_CMD)
     {
         // only command supported from APP side
+        return;
+    }
+
+    // This read-only command always uses the latest sample, including retries.
+    if (cmdId == CTRL_CMD_BATTERY_TEMP_GET)
+    {
+        if (payLen != 0 || len != 6)
+        {
+            u8 status = CTRL_STATUS_LEN_ERROR;
+            app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, &status, sizeof(status));
+        }
+        else
+        {
+            app_ctrl_send_battery_temp(CTRL_MSG_TYPE_RSP, seq);
+        }
         return;
     }
 

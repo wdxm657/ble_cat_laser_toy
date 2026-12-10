@@ -39,6 +39,7 @@ byte6.. : payload    具体负载，长度 = payloadLen
 - **msgType**
 - `0x01`：命令（APP → 设备）
 - `0x02`：响应（设备 → APP）
+- `0x03`：事件（设备 → APP）
 - **payloadLen**
 - 小端：`len = byte4 + (byte5 << 8)`；
 - **单帧长度上限**（当前实现）：`6 + len ≤ 20` 字节。超出 20 字节的“业务数据”需要在应用层拆分为多帧。
@@ -1116,6 +1117,56 @@ LASER -> APP 响应：
 如果电量 >20%，响应最后一个字节为 `00`。接口不向 APP 提供 RSSI、VIB 广播地址或 Company ID。
 
 LASER 的 PyQt 可视化上位机控制服务面板已提供“查询最新数据”按钮，并会显示 `NO_DATA` 或解析后的开关机状态和低电量标志。
+
+#### 4.20 电池温度查询与上报（BATTERY_TEMP_GET，CMD = 0x14）
+
+**方向**：APP → 设备
+
+请求帧（Ctrl RX）：
+```text
+byte0 : 0x01           // version
+byte1 : 0x01           // msgType = CMD
+byte2 : 0x14           // cmdId = BATTERY_TEMP_GET
+byte3 : seq            // APP 请求序号
+byte4 : 0x00           // payloadLen L，查询无 payload
+byte5 : 0x00           // payloadLen H
+```
+
+成功时，响应 payload 包含状态码和最新温度：
+
+响应帧（Ctrl TX Notify）：
+```text
+byte0 : 0x01           // version
+byte1 : 0x02           // msgType = RSP
+byte2 : 0x14           // cmdId = BATTERY_TEMP_GET
+byte3 : seq            // 与请求一致
+byte4 : 0x02           // payloadLen L
+byte5 : 0x00           // payloadLen H
+byte6 : 0x00           // status = CTRL_STATUS_OK
+byte7 : temp           // int8，单位 °C
+```
+
+温度按 1 字节有符号整数编码，例如 `-5°C` 对应 `0xFB`。若当前 NTC 采样无效或尚未完成，响应 payload 仅包含状态码 `CTRL_STATUS_NO_DATA (0x06)`，payloadLen 为 1。查询帧长度错误时，响应 payload 仅包含 `CTRL_STATUS_LEN_ERROR (0x01)`，payloadLen 为 1。
+
+**方向**：设备 → APP（主动 EVENT）
+
+设备连接后开始计时，每 60 秒通过 Ctrl TX Notify 上报一次最新采样结果。APP 需开启 Ctrl TX Notify 才能接收事件。断开连接后停止上报，重新连接后重新计时。主动查询与周期上报相互独立。
+
+成功时的事件帧：
+```text
+byte0 : 0x01           // version
+byte1 : 0x03           // msgType = EVENT
+byte2 : 0x14           // cmdId = BATTERY_TEMP_GET
+byte3 : seq            // 设备生成的序号
+byte4 : 0x02           // payloadLen L
+byte5 : 0x00           // payloadLen H
+byte6 : 0x00           // status = CTRL_STATUS_OK
+byte7 : temp           // int8，单位 °C
+```
+
+若当前 NTC 采样无效或尚未完成，事件 payload 仅包含 `CTRL_STATUS_NO_DATA (0x06)`，payloadLen 为 1。
+
+例如，响应帧 `01 02 14 21 02 00 00 FB` 表示序号为 `0x21` 的查询成功，电池温度为 −5 °C。
 
 ---
 
