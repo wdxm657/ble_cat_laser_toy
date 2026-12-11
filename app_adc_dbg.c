@@ -338,29 +338,29 @@ static void app_adc_dbg_temp_charge_manage(void)
         return;
     }
 
+    BLE_LOG_D("s_usb_det_stable ~ %d", s_usb_det_stable);
     if (s_usb_det_stable)
     {
-        if (s_charge_switch_on)
+        /*  USB 插入且充电开关开启时：>45°或小于0° 关充电 */
+        if (s_ntc_temp_c > 45 || s_ntc_temp_c < 0)
         {
-            /*  USB 插入且充电开关开启时：>45°或小于0° 关充电 */
-            if (s_ntc_temp_c > 45 || s_ntc_temp_c < 0)
-            {
-                app_adc_dbg_charge_switch_set(0);
-            }
-        }else{
-            /*  USB 插入且充电开关关闭时*/
-            if (s_ntc_temp_c >= 0 && s_ntc_temp_c <= 25)
-            {
-                // 低电流充电
-                gpio_write(Set_Charg_I, 1);
-                app_adc_dbg_charge_switch_set(1);
-            }
-            else if (s_ntc_temp_c > 25 && s_ntc_temp_c <= 45)
-            {
-                // 正常电流充电
-                gpio_write(Set_Charg_I, 0);
-                app_adc_dbg_charge_switch_set(1);
-            }
+            BLE_LOG_D("charge 0");
+            app_adc_dbg_charge_switch_set(0);
+        }
+        /*  USB 插入且充电开关关闭时*/
+        else if (s_ntc_temp_c >= 0 && s_ntc_temp_c <= 25)
+        {
+            // 小电流充电
+            BLE_LOG_D("Set_Charg_I sml charge 1");
+            gpio_write(Set_Charg_I, 0);
+            app_adc_dbg_charge_switch_set(1);
+        }
+        else if (s_ntc_temp_c > 25 && s_ntc_temp_c <= 45)
+        {
+            // 大电流充电
+            BLE_LOG_D("Set_Charg_I big charge 1");
+            gpio_write(Set_Charg_I, 1);
+            app_adc_dbg_charge_switch_set(1);
         }
     }
 
@@ -670,10 +670,10 @@ void app_adc_dbg_poll(void)
             BLE_LOG_D("bat=%d bat_pc=%d is_char=%d bat_raw=%d", mv_bat_avg, s_bat_percent, is_charging, bat_percent_raw);
             BLE_LOG_D("ntc=%d NTC_R=%d(ohm) T=%dC", mv_ntc_avg, ntc_res_10ohm, ntc_temp_c);
             s_bat_flash_save_tick = now;
-        }
-        if (first_5ms_flag)
-        {
-            app_adc_dbg_temp_charge_manage();
+            if (first_5ms_flag)
+            {
+                app_adc_dbg_temp_charge_manage();
+            }
         }
 
         s_mv_bat_sum      = 0;
