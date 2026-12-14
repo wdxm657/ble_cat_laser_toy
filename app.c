@@ -83,7 +83,6 @@ static void factory_test_prepare_io(void)
 void app_set_power_state(u8 on)
 {
     g_app_power_on = on ? 1 : 0;
-    gpio_write(Set_Charg_I, !on);
     if (!s_factory_test_mode)
     {
         app_radar_set_enabled(g_app_power_on);
@@ -898,7 +897,7 @@ _attribute_no_inline_ void user_init_normal(void)
 #endif
 #if (UI_STEP_MOTOR_ENABLE)
     StepMotor_Init();
-    StepMotor_GimbalResetStart();
+    // StepMotor_GimbalResetStart();
 #endif
 
     //////////////////////////// peripheral hardware Initialization  End //////////////////////////////////
@@ -980,8 +979,9 @@ _attribute_no_inline_ void user_init_normal(void)
 //////////// Service Initialization  Begin /////////////////////////
 #if (BLE_OTA_SERVER_ENABLE)
     /* OTA module initialization must be called after "blc_ota_setNewFirmwareStorageAddress"(if used), and before any other OTA API.*/
+    LOG_D("[APP][OTA] server init begin, layout=0x%x", blc_ota_getCurrentUsedMultipleBootAddress());
     blc_ota_initOtaServer_module();
-    BLE_LOG_D("[APP][OTA] multiBootAddr=0x%05x", blc_ota_getCurrentUsedMultipleBootAddress());
+    LOG_D("[APP][OTA] server init done");
     blc_ota_setOtaProcessTimeout(180);  // set OTA whole process timeout (150s for ~125KB FW)
     blc_ota_registerOtaStartCmdCb(app_enter_ota_mode);
     blc_ota_registerOtaFirmwareVersionReqCb(app_get_firmware_version);
@@ -1191,7 +1191,7 @@ void                           app_flash_protection_operation(u8 flash_op_evt, u
          * "op addr_begin" to "op addr_end" is in locking block area.
          * In this sample code, we protect whole flash area for old and new firmware, so here we do not need judge "op addr_begin" and "op addr_end",
          * must unlock flash */
-        BLE_LOG_D("[FLASH][PROT] OTA clear old FW begin, unlock flash");
+        LOG_D("[FLASH][PROT] OTA clear old FW begin, range=0x%x..0x%x", op_addr_begin, op_addr_end);
         flash_unlock();
     }
     else if (flash_op_evt == FLASH_OP_EVT_STACK_OTA_CLEAR_OLD_FW_END)
@@ -1199,8 +1199,8 @@ void                           app_flash_protection_operation(u8 flash_op_evt, u
         /* ignore "op addr_begin" and "op addr_end" for END event
          * OTA clear old firmware end event is triggered by stack, in "blc ota_initOtaServer_module", erasing old firmware data finished.
          * In this sample code, we need lock flash again, because we have unlocked it at the begin event of clear old firmware */
-        BLE_LOG_D("[FLASH][PROT] OTA clear old FW end, restore flash locking");
         flash_lock(flash_lockBlock_cmd);
+        LOG_D("[FLASH][PROT] OTA clear old FW end, flash lock call returned");
     }
     else if (flash_op_evt == FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_BEGIN)
     {
@@ -1217,8 +1217,9 @@ void                           app_flash_protection_operation(u8 flash_op_evt, u
         /* ignore "op addr_begin" and "op addr_end" for END event
          * OTA write new firmware end event is triggered by stack, after OTA end or an OTA error happens, writing new firmware data finished.
          * In this sample code, we need lock flash again, because we have unlocked it at the begin event of write new firmware */
-        BLE_LOG_D("[FLASH][PROT] OTA write new FW end, restore flash locking");
+        LOG_D("[FLASH][PROT] OTA write new FW end, restoring flash lock");
         flash_lock(flash_lockBlock_cmd);
+        LOG_D("[FLASH][PROT] OTA write new FW end, flash lock call returned");
     }
 #endif
     /* add more flash protection operation for your application if needed */
@@ -1366,6 +1367,13 @@ void main_loop(void)
     {
         app_radar_gimbal_track_task(); /* StepMotor_GimbalTask；雷达目标在 parse 中直接 SetTarget */
         // app_ctrl_motor_dir_task();
+    }else{
+        // BLE_LOG_D("StepMotor_StopAll");
+        if (StepMotor_GimbalResetBusy())
+        {
+        }else{
+        StepMotor_StopAll();
+        }
     }
 #endif
 #endif

@@ -2,6 +2,7 @@
 
 #include "tl_common.h"
 #include "drivers.h"
+#include "app_config.h"
 
 #ifndef UI_STEP_MOTOR_ENABLE
 #define UI_STEP_MOTOR_ENABLE 0

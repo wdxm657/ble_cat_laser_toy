@@ -1292,7 +1292,7 @@ static int app_ctrl_handle_radar_track_speed(u8 seq, u8 *payload, u16 len)
 /** 固件版本号（大端：MAJOR.MINOR.PATCH） */
 #define APP_FIRMWARE_VERSION_MAJOR 1
 #define APP_FIRMWARE_VERSION_MINOR 0
-#define APP_FIRMWARE_VERSION_PATCH 73
+#define APP_FIRMWARE_VERSION_PATCH 96
 #define APP_FIRMWARE_VERSION       ((APP_FIRMWARE_VERSION_MAJOR << 16) | (APP_FIRMWARE_VERSION_MINOR << 8) | APP_FIRMWARE_VERSION_PATCH)
 
 
@@ -1723,14 +1723,14 @@ void app_ctrl_onRx(u8 *data, u16 len)
     u8  seq     = data[3];
     u16 payLen  = data[4] | (data[5] << 8);
 
-#if (DEBUG_MODE)
-    tl_printf("app_ctrl_onRx");
-    for (u8 i = 0; i < len; i++)
-    {
-        tl_printf("0x%01x ", data[i]);
-    }
-    tl_printf("\r\n");
-#endif
+// #if (DEBUG_MODE)
+//     tl_printf("app_ctrl_onRx");
+//     for (u8 i = 0; i < len; i++)
+//     {
+//         tl_printf("0x%01x ", data[i]);
+//     }
+//     tl_printf("\r\n");
+// #endif
 
 #if (UI_STEP_MOTOR_ENABLE)
     if (cmdId == CTRL_CMD_MOTOR_DIR_CTRL)

@@ -41,6 +41,7 @@ from collections import deque
 from typing import List, Optional, Set, Tuple
 
 import serial
+from serial.tools import list_ports
 from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtCore import Qt
 
@@ -53,7 +54,7 @@ from matplotlib.patches import FancyArrowPatch
 from visualizer import commands as vc
 from visualizer import protocol as cp
 
-# Default serial (when --transport serial)
+# Default serial settings
 PORT = "COM3"
 BAUDRATE = 115200
 
@@ -384,7 +385,7 @@ def build_ctrl_cmd_frame(cmd_id: int, seq: int, payload: bytes) -> bytes:
 
 
 class RadarVisualizer:
-    """Shared state; background thread reads serial or BLE notifications."""
+    """Shared state for serial and BLE background readers."""
 
     def __init__(
         self,
@@ -399,7 +400,11 @@ class RadarVisualizer:
         self._stop = threading.Event()
         self._lock = threading.Lock()
 
-        self._ser = None
+        self.serial_port = port
+        self.serial_baudrate = baudrate
+        self.serial_error = ""
+        self._serial_stop = threading.Event()
+        self._serial_thread: Optional[threading.Thread] = None
         self._ble_address = ble_address
         self._ble_enabled = bool(ble_address)
         self._ble_list_gatt = ble_list_gatt
@@ -424,7 +429,8 @@ class RadarVisualizer:
         self.sector_region: Tuple[int, int, int, int, int, int] = SECTOR_DEFAULT
         self.sector_epoch = 0
 
-        self.log_lines = deque(maxlen=2000)
+        self.serial_log_lines = deque(maxlen=2000)
+        self.ble_log_lines = deque(maxlen=2000)
         self.ctrl_lines = deque(maxlen=2000)
         self.vib_data_text = "尚未查询"
 
@@ -453,9 +459,6 @@ class RadarVisualizer:
         self._ota_char: Optional[object] = None
         self._ota_cmd_queue: queue.Queue = queue.Queue()
         self._ota_trigger_queue: queue.Queue = queue.Queue()  # put fw_path to trigger OTA
-
-        if transport == "serial":
-            self._ser = serial.Serial(port=port, baudrate=baudrate, timeout=0.1)
 
     def ota_state(self) -> tuple:
         """Return (running, progress, status)."""
@@ -540,8 +543,7 @@ class RadarVisualizer:
 
     def start(self):
         if self._transport == "serial":
-            t = threading.Thread(target=self._reader_loop_serial, daemon=True)
-            t.start()
+            self.open_serial(self.serial_port, self.serial_baudrate)
         else:
             self._ble_thread = threading.Thread(target=self._ble_worker, daemon=True)
             self._ble_thread.start()
@@ -557,24 +559,47 @@ class RadarVisualizer:
 
     def close(self):
         self._stop.set()
-        if self._ser is not None:
-            try:
-                self._ser.close()
-            except Exception:
-                pass
+        self.close_serial()
 
-    def _reader_loop_serial(self):
-        assert self._ser is not None
-        while not self._stop.is_set():
-            try:
-                line = self._ser.readline().decode("utf-8", errors="ignore").strip()
-                if not line:
-                    continue
-                with self._lock:
-                    self.log_lines.append(line)
-                self._parse_line(line)
-            except Exception:
-                time.sleep(0.01)
+    def serial_is_open(self) -> bool:
+        return self._serial_thread is not None and self._serial_thread.is_alive()
+
+    def open_serial(self, port: str, baudrate: int) -> None:
+        if self.serial_is_open():
+            return
+        self.serial_error = ""
+        try:
+            connection = serial.Serial(port=port, baudrate=baudrate, timeout=0.1)
+        except (OSError, ValueError) as ex:
+            self.serial_error = str(ex)
+            return
+        self.serial_port = port
+        self.serial_baudrate = baudrate
+        self._serial_stop.clear()
+        self._serial_thread = threading.Thread(
+            target=self._reader_loop_serial, args=(connection,), daemon=True
+        )
+        self._serial_thread.start()
+
+    def close_serial(self) -> None:
+        self._serial_stop.set()
+        if self._serial_thread is not None:
+            self._serial_thread.join()
+            self._serial_thread = None
+
+    def _reader_loop_serial(self, connection):
+        try:
+            with connection:
+                while not self._serial_stop.is_set():
+                    line = connection.readline(4096).decode("utf-8", errors="ignore").strip()
+                    if not line:
+                        continue
+                    with self._lock:
+                        self.serial_log_lines.append(line)
+                    if self._transport == "serial":
+                        self._parse_line(line)
+        except Exception as ex:
+            self.serial_error = str(ex)
 
     def _ble_worker(self):
         try:
@@ -755,21 +780,7 @@ class RadarVisualizer:
                                 file=sys.stderr,
                             )
                             break
-                        try:
-                            while True:
-                                pkt = self._ble_tx_queue.get_nowait()
-                                rxw = self._ble_ctrl_rx_char
-                                if rxw is not None:
-                                    try:
-                                        await client.write_gatt_char(
-                                            rxw, pkt, response=False
-                                        )
-                                    except Exception as ex:
-                                        print(
-                                            f"[BLE] write queue failed: {ex}",
-                                            file=sys.stderr,
-                                        )
-                        except queue.Empty:
+                        while await self._ble_send_control(client):
                             pass
                         # OTA command queue (e.g. CMD_OTA_VERSION)
                         try:
@@ -824,6 +835,37 @@ class RadarVisualizer:
                 traceback.print_exc()
                 await asyncio.sleep(1.5)
 
+    async def _ble_send_control(self, client) -> bool:
+        try:
+            pkt = self._ble_tx_queue.get_nowait()
+        except queue.Empty:
+            return False
+        if self._ble_ctrl_rx_char is not None:
+            try:
+                await client.write_gatt_char(self._ble_ctrl_rx_char, pkt, response=False)
+            except Exception as ex:
+                print(f"[BLE] write queue failed: {ex}", file=sys.stderr)
+        return True
+
+    async def _ota_wait(self, client, delay: float, *, expect_reboot: bool = False) -> bool:
+        """Service the control queue during OTA pacing on the same connection."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + delay
+        while True:
+            address, enabled = self.ble_target()
+            if self._stop.is_set() or not enabled or not address:
+                self._ota_abort("用户中断")
+                return False
+            if not client.is_connected:
+                if expect_reboot:
+                    return True
+                self._ota_abort("设备在 OTA 期间断连")
+                return False
+            if loop.time() >= deadline:
+                return True
+            await self._ble_send_control(client)
+            await asyncio.sleep(max(0.0, min(0.05, deadline - loop.time())))
+
     async def _ota_async_send(self, client, fw_path: str) -> None:
         """Execute full OTA flow: find OTA char, send START, data, END.
 
@@ -832,7 +874,7 @@ class RadarVisualizer:
         def _ota_log(msg: str) -> None:
             with self._lock:
                 self.ctrl_lines.append(f"[OTA] {msg}")
-                self.log_lines.append(f"[OTA] {msg}")
+                self.ble_log_lines.append(f"[OTA] {msg}")
 
         _ota_log("开始 OTA 流程")
 
@@ -926,12 +968,7 @@ class RadarVisualizer:
         # Wait for device to enter OTA mode and finish flash erase setup.
         # The device may stall during erase, so give it enough time to avoid supervision timeout.
         _ota_log("等待设备 OTA 准备...")
-        await asyncio.sleep(2.0)
-
-        # Check connection is still alive after the wait
-        if not client.is_connected:
-            _ota_log("设备在 OTA 准备阶段断连!")
-            self._ota_abort("设备在 OTA 准备阶段断连")
+        if not await self._ota_wait(client, 2.0):
             return
         _ota_log("连接正常，开始发送数据")
 
@@ -966,30 +1003,23 @@ class RadarVisualizer:
             if progress_pct >= last_report + 1 or i == 0:
                 last_report = progress_pct
                 self._set_ota_progress(
-                    progress, f"OTA 发送中... {sent}/{total_data_packets} ({progress * 100:.1f}%)"
+                    progress * 0.95,
+                    f"OTA 发送中... {sent}/{total_data_packets} ({progress * 100:.1f}%)",
                 )
 
-            await asyncio.sleep(0.002)
+            if not await self._ota_wait(client, 0.002):
+                return
 
         _ota_log(f"数据包发送完毕: {total_data_packets} 包, 等待 TX buffer 排空...")
-        await asyncio.sleep(1.0)
-
-        if not client.is_connected:
-            _ota_log("连接已断开")
-            self._ota_abort("连接已断开")
+        if not await self._ota_wait(client, 1.0):
             return
         _ota_log("TX buffer 已排空")
 
         # adr_index_max = last data packet index (per OTA doc: "最大的adr_index值")
         max_adr_index = total_data_packets - 1
-        await asyncio.sleep(0.5)
-        self._set_ota_progress(0.95, "OTA 数据发送完毕，发送 OTA_END...")
-
-        # 7. Check connection before OTA_END
-        if not client.is_connected:
-            _ota_log("连接已断开，无法发送 OTA_END")
-            self._ota_abort("连接已断开，OTA_END 未发送")
+        if not await self._ota_wait(client, 0.5):
             return
+        self._set_ota_progress(0.95, "OTA 数据发送完毕，发送 OTA_END...")
 
         # 8. Send OTA_END command, retry once if needed
         # OTA_END payload: adr_index_max(2 LE) + ~adr_index_max(2 LE)
@@ -1005,14 +1035,16 @@ class RadarVisualizer:
             except Exception as ex:
                 if retry == 0:
                     _ota_log(f"OTA_END 发送失败，重试: {ex}")
-                    await asyncio.sleep(0.5)
+                    if not await self._ota_wait(client, 0.5):
+                        return
                 else:
                     _ota_log(f"OTA_END 发送失败: {ex}")
                     self._ota_abort(f"OTA_END 发送失败: {ex}")
                     return
 
         # 9. Final wait for device to process OTA_END and reboot
-        await asyncio.sleep(0.5)
+        if not await self._ota_wait(client, 0.5, expect_reboot=True):
+            return
 
         self._set_ota_progress(
             1.0,
@@ -1039,7 +1071,7 @@ class RadarVisualizer:
                     continue
                 line = raw_line.decode("utf-8", errors="replace")
                 complete_lines.append(line)
-                self.log_lines.append(line)
+                self.ble_log_lines.append(line)
 
             # Avoid holding an unterminated partial line forever if firmware sends no newline.
             if len(self._ble_log_rx_buf) > 512:
@@ -1047,7 +1079,7 @@ class RadarVisualizer:
                 self._ble_log_rx_buf.clear()
                 line = raw_line.decode("utf-8", errors="replace")
                 complete_lines.append(line)
-                self.log_lines.append(line)
+                self.ble_log_lines.append(line)
 
         for line in complete_lines:
             self._parse_line(line)
@@ -1111,10 +1143,10 @@ class RadarVisualizer:
                         s = b.decode("utf-8", errors="replace")
                         complete_lines = s.splitlines()
                         for line in complete_lines:
-                            self.log_lines.append(line)
+                            self.ble_log_lines.append(line)
                     except Exception:
                         parse_hex_line = "[BLE][TEXT_CHUNK] " + b.hex()
-                        self.log_lines.append(parse_hex_line)
+                        self.ble_log_lines.append(parse_hex_line)
 
             for line in complete_lines:
                 self._parse_line(line)
@@ -1983,18 +2015,37 @@ class RadarNightWindow(QtWidgets.QMainWindow):
         )
         right_l.addWidget(self.radar_text, 1)
 
-        lbl_log = QtWidgets.QLabel("固件日志 (Log TX / 0x40)")
-        lbl_log.setStyleSheet("font-size: 14px; color: #89b4fa; font-weight: bold;")
-        right_l.addWidget(lbl_log)
-        self.log_text = QtWidgets.QPlainTextEdit()
-        self.log_text.setReadOnly(True)
-        self.log_text.setMinimumHeight(170)
-        self.log_text.document().setDefaultFont(
-            QtGui.QFont("Consolas", 10)
-            if sys.platform == "win32"
-            else QtGui.QFont("monospace", 10)
-        )
-        right_l.addWidget(self.log_text, 1)
+        logs = QtWidgets.QSplitter(Qt.Horizontal)
+        logs.setChildrenCollapsible(False)
+        serial_panel = QtWidgets.QGroupBox("串口固件日志")
+        serial_layout = QtWidgets.QVBoxLayout(serial_panel)
+        serial_controls = QtWidgets.QHBoxLayout()
+        self.serial_port_combo = QtWidgets.QComboBox()
+        self.serial_port_combo.setAccessibleName("串口端口")
+        self.serial_port_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.serial_port_combo.setMinimumContentsLength(6)
+        serial_controls.addWidget(self.serial_port_combo, 1)
+        self.serial_toggle_btn = QtWidgets.QPushButton()
+        self.serial_toggle_btn.clicked.connect(self._toggle_serial_log)
+        serial_controls.addWidget(self.serial_toggle_btn)
+        serial_layout.addLayout(serial_controls)
+        self.serial_status_label = QtWidgets.QLabel()
+        self.serial_status_label.setWordWrap(True)
+        serial_layout.addWidget(self.serial_status_label)
+        self.serial_log_text = self._add_log_view(serial_layout, vis.serial_log_lines, serial_controls)
+        logs.addWidget(serial_panel)
+
+        ble_panel = QtWidgets.QGroupBox("蓝牙固件日志")
+        ble_layout = QtWidgets.QVBoxLayout(ble_panel)
+        self.ble_log_text = self._add_log_view(ble_layout, vis.ble_log_lines)
+        logs.addWidget(ble_panel)
+        logs.setStretchFactor(0, 1)
+        logs.setStretchFactor(1, 1)
+        right_l.addWidget(logs, 1)
+        self._refresh_serial_ports()
+        self.serial_port_timer = QtCore.QTimer(self)
+        self.serial_port_timer.timeout.connect(self._refresh_serial_ports)
+        self.serial_port_timer.start(1000)
 
         speed_box = QtWidgets.QGroupBox("跟踪速度 (BLE → 设备)")
         speed_l = QtWidgets.QVBoxLayout(speed_box)
@@ -2231,18 +2282,78 @@ class RadarNightWindow(QtWidgets.QMainWindow):
             t.set_color(C_TEXT)
         self.figure.tight_layout()
 
-    def _flush_raw_log(self):
-        with self.vis._lock:
-            if not self.vis.log_lines:
-                return
-            lines = list(self.vis.log_lines)
-            self.vis.log_lines.clear()
-        now_str = datetime.datetime.now().strftime("%H:%M:%S")
-        timestamped_lines = [f"[{now_str}] {l}" for l in lines]
-        self.log_text.appendPlainText("\n".join(timestamped_lines))
-        self.log_text.verticalScrollBar().setValue(
-            self.log_text.verticalScrollBar().maximum()
+    def _add_log_view(self, layout, pending, controls=None):
+        button = QtWidgets.QPushButton("清空日志")
+        text = QtWidgets.QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setMinimumHeight(170)
+        text.document().setDefaultFont(
+            QtGui.QFont("Consolas" if sys.platform == "win32" else "monospace", 10)
         )
+        button.clicked.connect(lambda: self._clear_raw_log(pending, text))
+        if controls is None:
+            layout.addWidget(button, alignment=Qt.AlignRight)
+        else:
+            controls.addWidget(button)
+        layout.addWidget(text, 1)
+        return text
+
+    def _refresh_serial_ports(self):
+        combo = self.serial_port_combo
+        opened = self.vis.serial_is_open()
+        if combo.view().isVisible():
+            return
+        ports = [port.device for port in sorted(list_ports.comports())]
+        if opened and self.vis.serial_port not in ports:
+            ports.append(self.vis.serial_port)
+        selected = self.vis.serial_port if opened else combo.currentText() or self.vis.serial_port
+        if ports != [combo.itemText(i) for i in range(combo.count())]:
+            combo.clear()
+            combo.addItems(ports)
+        index = combo.findText(selected)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+        self._update_serial_log_controls()
+
+    def _toggle_serial_log(self):
+        if self.vis.serial_is_open():
+            self.vis.close_serial()
+        else:
+            port = self.serial_port_combo.currentText()
+            if port:
+                self.vis.open_serial(port, BAUDRATE)
+        self._refresh_serial_ports()
+
+    def _update_serial_log_controls(self):
+        opened = self.vis.serial_is_open()
+        self.serial_toggle_btn.setText("关闭串口" if opened else "打开串口")
+        has_ports = self.serial_port_combo.count() > 0
+        self.serial_port_combo.setEnabled(has_ports and not opened)
+        self.serial_toggle_btn.setEnabled(opened or has_ports)
+        error = self.vis.serial_error
+        status = "已打开" if opened else "未打开" if has_ports else "未检测到串口"
+        self.serial_status_label.setText(error or status)
+
+    def _clear_raw_log(self, pending, text):
+        with self.vis._lock:
+            pending.clear()
+        text.clear()
+
+    def _flush_raw_log(self):
+        self._update_serial_log_controls()
+        for pending, text in (
+            (self.vis.serial_log_lines, self.serial_log_text),
+            (self.vis.ble_log_lines, self.ble_log_text),
+        ):
+            with self.vis._lock:
+                if not pending:
+                    continue
+                lines = list(pending)
+                pending.clear()
+            now_str = datetime.datetime.now().strftime("%H:%M:%S")
+            text.appendPlainText("\n".join(f"[{now_str}] {line}" for line in lines))
+            scrollbar = text.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
 
     def _flush_ctrl_log(self):
         with self.vis._lock:
@@ -2376,7 +2487,15 @@ class RadarNightWindow(QtWidgets.QMainWindow):
             "",
             f"UI 待下发 interval: {self.speed_spin.value()} µs  (CMD 0x58)",
         ]
-        self.radar_text.setPlainText("\n".join(lines))
+        radar_snapshot = "\n".join(lines)
+        if radar_snapshot != self.radar_text.toPlainText():
+            vertical = self.radar_text.verticalScrollBar()
+            horizontal = self.radar_text.horizontalScrollBar()
+            scroll_y = vertical.value()
+            scroll_x = horizontal.value()
+            self.radar_text.setPlainText(radar_snapshot)
+            vertical.setValue(scroll_y)
+            horizontal.setValue(scroll_x)
 
         # 更新 BLE 断开次数标签
         disc_time_str = last_disconnect_time if last_disconnect_time else "--"
@@ -2397,7 +2516,7 @@ def main():
         help="Data source (default: ble)",
     )
     parser.add_argument(
-        "--port", default=PORT, help="Serial port when using --transport serial"
+        "--port", default=PORT, help="Initial serial log port"
     )
     parser.add_argument("--baudrate", type=int, default=BAUDRATE)
     parser.add_argument(

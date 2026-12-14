@@ -47,6 +47,7 @@ void app_enter_ota_mode(void)
 {
     ota_is_working = 1;
     BLE_LOG_D("[APP][OTA] Enter OTA mode");
+    BLE_LOG_D("[APP][OTA] multiBootAddr=0x%05x", blc_ota_getCurrentUsedMultipleBootAddress());
     app_ctrl_send_ota_status(1);  // 更新中
 }
 
@@ -58,19 +59,16 @@ void app_enter_ota_mode(void)
  */
 void app_ota_result(int result)
 {
-    app_adc_dbg_bat_percent_save_to_flash();
-    if (result == OTA_SUCCESS)
-    {  // OTA success
-        BLE_LOG_D("[APP][OTA] SUCCESSF");
-        app_ctrl_send_ota_status(2);  // 更新成功
-        sleep_ms(500);
-    }
-    else
-    {  // OTA fail
-        BLE_LOG_D("[APP][OTA] FAILED %d", result);
-        app_ctrl_send_ota_status(3);  // 更新失败
-        sleep_ms(500);
-    }
+    /* Let the OTA stack finish without waiting or erasing application data here. */
+    LOG_D("[APP][OTA] result=%d success=%d", result, result == OTA_SUCCESS);
+    app_ctrl_send_ota_status(result == OTA_SUCCESS ? 2 : 3);
+    LOG_D("[APP][OTA] result callback done");
+    // while (1)
+    // {
+    //     sleep_ms(1000);
+    //     LOG_D("[APP][OTA] wait................");
+    // }
+    
 }
 
 #endif

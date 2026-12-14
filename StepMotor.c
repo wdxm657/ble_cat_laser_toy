@@ -402,7 +402,7 @@ void StepMotor_GimbalResetTask(void)
     switch (g_reset_state)
     {
     case MOTOR_RESET_TILT_DOWN:
-        LOG_D("[MOTOR] reset tilt down to -180");
+        // LOG_D("[MOTOR] reset tilt down to -180");
         StepMotor_GimbalSetTargetDeg10Internal(STEP_MOTOR_AXIS_TILT, DEGx10(-180), 1);
         g_reset_state = MOTOR_RESET_WAIT_TILT_DOWN;
         break;
@@ -415,7 +415,7 @@ void StepMotor_GimbalResetTask(void)
         break;
 
     case MOTOR_RESET_TILT_UP:
-        LOG_D("[MOTOR] reset tilt up to -100");
+        // LOG_D("[MOTOR] reset tilt up to -100");
         StepMotor_GimbalSetTargetDeg10Internal(STEP_MOTOR_AXIS_TILT, DEGx10(-100), 1);
         g_reset_state = MOTOR_RESET_WAIT_TILT_UP;
         break;
@@ -430,11 +430,11 @@ void StepMotor_GimbalResetTask(void)
     case MOTOR_RESET_TILT_SET_ZERO:
         StepMotor_GimbalSetZero(STEP_MOTOR_AXIS_TILT);
         g_reset_state = MOTOR_RESET_PAN_LEFT;
-        LOG_D("[MOTOR] reset tilt zero set");
+        // LOG_D("[MOTOR] reset tilt zero set");
         break;
 
     case MOTOR_RESET_PAN_LEFT:
-        LOG_D("[MOTOR] reset pan left to -180");
+        // LOG_D("[MOTOR] reset pan left to -180");
         StepMotor_GimbalSetTargetDeg10Internal(STEP_MOTOR_AXIS_PAN, DEGx10(-180), 1);
         g_reset_state = MOTOR_RESET_WAIT_PAN_LEFT;
         break;
@@ -447,7 +447,7 @@ void StepMotor_GimbalResetTask(void)
         break;
 
     case MOTOR_RESET_PAN_RIGHT:
-        LOG_D("[MOTOR] reset pan right to -95");
+        // LOG_D("[MOTOR] reset pan right to -95");
         StepMotor_GimbalSetTargetDeg10Internal(STEP_MOTOR_AXIS_PAN, DEGx10(-95), 1);
         g_reset_state = MOTOR_RESET_WAIT_PAN_RIGHT;
         break;
@@ -461,7 +461,7 @@ void StepMotor_GimbalResetTask(void)
         break;
 
     case MOTOR_RESET_PAN_RIGHT_1:
-        LOG_D("[MOTOR] reset pan right to 0");
+        // LOG_D("[MOTOR] reset pan right to 0");
         StepMotor_GimbalSetTargetDeg10Internal(STEP_MOTOR_AXIS_PAN, 0, 1);
         g_reset_state = MOTOR_RESET_WAIT_PAN_RIGHT_1;
         break;
@@ -474,7 +474,7 @@ void StepMotor_GimbalResetTask(void)
         break;
 
     case MOTOR_RESET_PAN_LEFT_1:
-        LOG_D("[MOTOR] reset pan left to -97");
+        // LOG_D("[MOTOR] reset pan left to -97");
         StepMotor_GimbalSetTargetDeg10Internal(STEP_MOTOR_AXIS_PAN, DEGx10(-97), 1);
         g_reset_state = MOTOR_RESET_WAIT_PAN_LEFT_1;
         break;
@@ -489,14 +489,14 @@ void StepMotor_GimbalResetTask(void)
     case MOTOR_RESET_PAN_SET_ZERO:
         StepMotor_GimbalSetZero(STEP_MOTOR_AXIS_PAN);
         g_reset_state = MOTOR_RESET_DONE;
-        LOG_D("[MOTOR] reset pan zero set");
+        // LOG_D("[MOTOR] reset pan zero set");
         break;
 
     case MOTOR_RESET_DONE:
         g_reset_busy = 0;
         g_reset_state = MOTOR_RESET_IDLE;
         StepMotor_StopAll();
-        LOG_D("[MOTOR] reset done");
+        // LOG_D("[MOTOR] reset done");
         break;
 
     default:

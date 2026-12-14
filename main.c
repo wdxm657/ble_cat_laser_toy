@@ -26,6 +26,7 @@
 #include "stack/ble/ble.h"
 
 #include "app.h"
+#include "app_config.h"
 #include "app_att.h"
 #include "app_buffer.h"
 
@@ -59,10 +60,12 @@ _attribute_ram_code_sec_noinline_
 #endif
 #endif
 
+#if (DEBUG_MODE)
+    log_set_level(LOG_LEVEL_DEBUG);
+#endif
+
 #if (BLE_OTA_SERVER_ENABLE && (FLASH_SIZE_OPTION == FLASH_SIZE_OPTION_128K))
     blc_ota_setFirmwareSizeAndBootAddress(48, MULTI_BOOT_ADDR_0x10000);
-#elif (BLE_OTA_SERVER_ENABLE && (FLASH_SIZE_OPTION == FLASH_SIZE_OPTION_512K))
-    blc_ota_setFirmwareSizeAndBootAddress(128, MULTI_BOOT_ADDR_0x20000);
 #endif
 
     cpu_wakeup_init(INTERNAL_CAP_XTAL24M);
@@ -73,46 +76,44 @@ _attribute_ram_code_sec_noinline_
 
     clock_init(SYS_CLK_TYPE);
 
-    gpio_init(!deepRetWakeUp);  // analog resistance will keep available in deepSleep mode, so no need initialize again
-
-#if (DEBUG_MODE)
-    /* 用于定位“异常重启”原因：
-     * - deepRetWakeUp: 是否 deep retention 回来
-     * - wakeup_src/pad_wakeup: 唤醒源
-     * - DEEP_ANA_REG0 bit1: 晶振启动失败导致的重启标志（见 pm.h 注释）
-     */
-    extern unsigned char analog_read(unsigned char addr);
-    unsigned char deep_ana0 = analog_read(DEEP_ANA_REG0);
-    LOG_D("[BOOT] deepRetWakeUp=%d, wakeup_src=%d, pad=%d, DEEP_ANA0=0x%02x",
-          deepRetWakeUp, pm_get_wakeup_src(), pm_is_deepPadWakeup(), deep_ana0);
+#if (MODULE_WATCHDOG_ENABLE)
+    wd_set_interval_ms(WATCHDOG_INIT_TIMEOUT, CLOCK_SYS_CLOCK_1MS);
+    wd_start();
 #endif
+
+    gpio_init(!deepRetWakeUp);  // analog resistance will keep available in deepSleep mode, so no need initialize again
+    /* The first debug print configures TX. gpio_init() would overwrite it. */
+    LOG_D("[BOOT] deepRet=%d wakeup=0x%x ana0=0x%x",
+          deepRetWakeUp, pm_get_wakeup_src(), analog_read(DEEP_ANA_REG0));
 
 #if (PM_DEEPSLEEP_RETENTION_ENABLE)
     if (deepRetWakeUp)
     {
+        LOG_D("[BOOT] retention init begin");
         user_init_deepRetn();
+        LOG_D("[BOOT] retention init done");
     }
     else
 #endif
     {
+        LOG_D("[BOOT] normal init begin");
 
 #if FIRMWARES_SIGNATURE_ENABLE
         blt_firmware_signature_check();
 #endif
 
         user_init_normal();
+        LOG_D("[BOOT] normal init done");
     }
 
 #if (MODULE_WATCHDOG_ENABLE)
-    wd_set_interval_ms(WATCHDOG_INIT_TIMEOUT, CLOCK_SYS_CLOCK_1MS);
-    wd_start();
-#endif
-
-#if (DEBUG_MODE)
-    log_set_level(LOG_LEVEL_DEBUG);
+    wd_clear();
 #endif
 
     irq_enable();
+    LOG_D("[BOOT] main loop enter");
+    main_loop();
+    LOG_D("[BOOT] first main loop done");
 
     while (1)
     {

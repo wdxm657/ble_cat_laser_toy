@@ -338,30 +338,39 @@ static void app_adc_dbg_temp_charge_manage(void)
         return;
     }
 
-    BLE_LOG_D("s_usb_det_stable ~ %d", s_usb_det_stable);
+    // BLE_LOG_D("s_usb_det_stable ~ %d", s_usb_det_stable);
     if (s_usb_det_stable)
     {
-        /*  USB 插入且充电开关开启时：>45°或小于0° 关充电 */
-        if (s_ntc_temp_c > 45 || s_ntc_temp_c < 0)
+        if (app_get_power_state())
         {
-            BLE_LOG_D("charge 0");
-            app_adc_dbg_charge_switch_set(0);
-        }
-        /*  USB 插入且充电开关关闭时*/
-        else if (s_ntc_temp_c >= 0 && s_ntc_temp_c <= 25)
-        {
-            // 小电流充电
-            BLE_LOG_D("Set_Charg_I sml charge 1");
+            // 开机小电流，关机看情况
+            // BLE_LOG_D("Set_Charg_I sml pwr on");
             gpio_write(Set_Charg_I, 0);
-            app_adc_dbg_charge_switch_set(1);
+        }else{
+            /*  USB 插入且充电开关开启时：>45°或小于0° 关充电 */
+            if (s_ntc_temp_c > 45 || s_ntc_temp_c < 0)
+            {
+                // BLE_LOG_D("charge 0");
+                app_adc_dbg_charge_switch_set(0);
+            }
+            /*  USB 插入且充电开关关闭时*/
+            else if (s_ntc_temp_c >= 0 && s_ntc_temp_c <= 25)
+            {
+                // 小电流充电
+                // BLE_LOG_D("Set_Charg_I sml charge 1");
+                gpio_write(Set_Charg_I, 0);
+                app_adc_dbg_charge_switch_set(1);
+            }
+            else if (s_ntc_temp_c > 25 && s_ntc_temp_c <= 45)
+            {
+                // 大电流充电
+                // BLE_LOG_D("Set_Charg_I big charge 1");
+                gpio_write(Set_Charg_I, 1);
+                app_adc_dbg_charge_switch_set(1);
+            }
         }
-        else if (s_ntc_temp_c > 25 && s_ntc_temp_c <= 45)
-        {
-            // 大电流充电
-            BLE_LOG_D("Set_Charg_I big charge 1");
-            gpio_write(Set_Charg_I, 1);
-            app_adc_dbg_charge_switch_set(1);
-        }
+        
+
     }
 
     // 大于60°或小于-10°关机，如果未插电时则进入低功耗，插电唤醒
@@ -667,8 +676,8 @@ void app_adc_dbg_poll(void)
         if (clock_time_exceed(s_bat_flash_save_tick, 1000000))
         {
             last_s_bat_percent = s_bat_percent;
-            BLE_LOG_D("bat=%d bat_pc=%d is_char=%d bat_raw=%d", mv_bat_avg, s_bat_percent, is_charging, bat_percent_raw);
-            BLE_LOG_D("ntc=%d NTC_R=%d(ohm) T=%dC", mv_ntc_avg, ntc_res_10ohm, ntc_temp_c);
+            // BLE_LOG_D("bat=%d bat_pc=%d is_char=%d bat_raw=%d", mv_bat_avg, s_bat_percent, is_charging, bat_percent_raw);
+            // BLE_LOG_D("ntc=%d NTC_R=%d(ohm) T=%dC", mv_ntc_avg, ntc_res_10ohm, ntc_temp_c);
             s_bat_flash_save_tick = now;
             if (first_5ms_flag)
             {
