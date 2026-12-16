@@ -5,6 +5,7 @@
 #include "app_adc_dbg.h"
 #include "app.h"
 #include "app_ctrl.h"
+#include "app_ui.h"
 
 #define APP_ADC_SAMPLE_INTERVAL_US       10000u
 #define APP_ADC_REPORT_INTERVAL_US       250000u
@@ -234,6 +235,13 @@ static u8 app_adc_dbg_bat_percent_load_from_flash(u8 *percent_out)
 
 void app_adc_dbg_bat_percent_save_to_flash(void)
 {
+#if (BLE_OTA_SERVER_ENABLE)
+    if (ota_is_working)
+    {
+        LOG_D("[FLASH][GUARD] skip battery save during OTA");
+        return;
+    }
+#endif
     BLE_LOG_D("app_adc_dbg_bat_percent_save_to_flash %d", s_bat_percent);
     bat_percent_flash_t stored;
     stored.magic       = BAT_PERCENT_FLASH_MAGIC;

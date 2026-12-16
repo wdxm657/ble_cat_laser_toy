@@ -8,6 +8,7 @@
 
 #include "app_config.h"
 #include "app_vib_data.h"
+#include "app_ui.h"
 
 #include <string.h>
 
@@ -90,6 +91,12 @@ void app_vib_data_update(const u8 mac[6], s8 rssi, u8 power_on, u8 battery_low)
 void app_vib_data_task(void)
 {
 	app_vib_flash_record_t stored;
+#if (BLE_OTA_SERVER_ENABLE)
+	if (ota_is_working)
+	{
+		return;
+	}
+#endif
 
 	if (!s_flash_save_pending)
 	{
@@ -112,6 +119,13 @@ void app_vib_data_task(void)
 
 void app_vib_data_clear(void)
 {
+#if (BLE_OTA_SERVER_ENABLE)
+	if (ota_is_working)
+	{
+		LOG_D("[FLASH][GUARD] skip vibration clear during OTA");
+		return;
+	}
+#endif
 	s_flash_save_pending = 0;
 	memset(&s_vib_data, 0, sizeof(s_vib_data));
 	flash_erase_sector(VIB_DATA_FLASH_ADDR);

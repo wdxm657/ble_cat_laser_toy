@@ -17,6 +17,8 @@
 #include "app_config.h"
 #include "app.h"
 #include "app_ctrl.h"
+#include "app_ui.h"
+#include "app_ui.h"
 
 /** 置 0 可关闭 ISR 计数与周期日志，发布前建议关闭。 */
 #ifndef RADAR_RX_IRQ_DEBUG
@@ -426,6 +428,18 @@ typedef struct
 #define RADAR_PLAY_RECORD_SECTOR_SIZE 0x1000u
 #define RADAR_PLAY_RECORD_SECTOR_COUNT 10
 
+static u8 radar_flash_access_allowed(void)
+{
+#if (BLE_OTA_SERVER_ENABLE)
+    if (ota_is_working)
+    {
+        // LOG_D("[FLASH][GUARD] blocked radar Flash access during OTA");
+        return 0;
+    }
+#endif
+    return 1;
+}
+
 static u32 radar_play_record_flash_addr(u8 sector, u8 slot)
 {
     return RADAR_PLAY_RECORD_FLASH_ADDR +
@@ -438,6 +452,11 @@ static u8 radar_play_record_flash_slot_erased(u8 sector, u8 slot)
     u8 data[sizeof(radar_play_record_flash_t)];
     u32 addr = radar_play_record_flash_addr(sector, slot);
 
+    LOG_D("radar_play_record_flash_slot_erased");
+    if (!radar_flash_access_allowed())
+    {
+        return 0;
+    }
     flash_read_page(addr, sizeof(data), data);
     for (u8 i = 0; i < sizeof(data); i++)
     {
@@ -473,10 +492,11 @@ static u32 radar_boundary_crc32(const u8 *data, u32 len)
 
 static u8 radar_play_record_flash_read(u8 sector, u8 slot, radar_play_record_flash_t *record)
 {
-    if (!record || sector >= RADAR_PLAY_RECORD_SECTOR_COUNT || slot >= RADAR_TIME_MAX_RECORDS)
+    if (!radar_flash_access_allowed() || !record || sector >= RADAR_PLAY_RECORD_SECTOR_COUNT || slot >= RADAR_TIME_MAX_RECORDS)
     {
         return 0;
     }
+    // LOG_D("radar_play_record_flash_read");
 
     flash_read_page(radar_play_record_flash_addr(sector, slot), sizeof(*record), (u8 *)record);
     if (record->committed != RADAR_PLAY_RECORD_COMMITTED ||
@@ -491,6 +511,11 @@ static u8 radar_play_record_flash_read(u8 sector, u8 slot, radar_play_record_fla
 
 static void radar_play_record_flash_invalidate(u8 sector, u8 slot)
 {
+    LOG_D("radar_play_record_flash_invalidate");
+    if (!radar_flash_access_allowed())
+    {
+        return;
+    }
     u8 invalid = 0;
     flash_write_page(radar_play_record_flash_addr(sector, slot) +
                          offsetof(radar_play_record_flash_t, committed),
@@ -499,6 +524,11 @@ static void radar_play_record_flash_invalidate(u8 sector, u8 slot)
 
 static u8 radar_play_record_flash_write(u8 sector, u8 slot, const radar_play_record_flash_t *record)
 {
+    LOG_D("radar_play_record_flash_write");
+    if (!radar_flash_access_allowed())
+    {
+        return 0;
+    }
     radar_play_record_flash_t stored;
     radar_play_record_flash_t verify;
 
@@ -609,6 +639,11 @@ typedef struct
 
 void radar_prey_point_cfg_save_to_flash(void)
 {
+    LOG_D("radar_prey_point_cfg_save_to_flash");
+    if (!radar_flash_access_allowed())
+    {
+        return;
+    }
     radar_prey_point_cfg_flash_t stored;
     stored.magic      = RADAR_SHOULIE_POINT_AND_CONFIG_MAGIC;
     stored.pan_deg10  = g_prey_pan_deg10;
@@ -630,6 +665,11 @@ void radar_prey_point_cfg_save_to_flash(void)
 
 static void radar_prey_point_cfg_load_from_flash(void)
 {
+    LOG_D("radar_prey_point_cfg_load_from_flash");
+    if (!radar_flash_access_allowed())
+    {
+        return;
+    }
     radar_prey_point_cfg_flash_t stored;
     flash_read_page(RADAR_PREY_POINT_CFG_FLASH_ADDR, sizeof(stored), (u8 *)&stored);
     if (stored.magic != RADAR_SHOULIE_POINT_AND_CONFIG_MAGIC)
@@ -879,6 +919,13 @@ static void radar_play_record_start(void)
 static void radar_play_record_end(void)
 {
     u32 end_sec;
+
+    LOG_D("radar_play_record_end");
+    if (!radar_flash_access_allowed())
+    {
+        g_radar_play_state = RADAR_PLAY_STATE_IDLE;
+        return;
+    }
 
     if (!g_radar_time_valid || g_radar_play_state != RADAR_PLAY_STATE_ACTIVE)
     {
@@ -1210,6 +1257,11 @@ u8 app_radar_is_install_height_set(void)
 
 static int radar_install_height_load_from_flash(void)
 {
+    LOG_D("radar_install_height_load_from_flash");
+    if (!radar_flash_access_allowed())
+    {
+        return 0;
+    }
     radar_install_height_flash_t stored;
     flash_read_page(RADAR_INSTALL_HEIGHT_FLASH_ADDR, sizeof(stored), (u8 *)&stored);
 
@@ -1261,6 +1313,11 @@ static void radar_sector_update_outer_from_height(void)
 
 static int radar_sector_load_from_flash(void)
 {
+    LOG_D("radar_sector_load_from_flash");
+    if (!radar_flash_access_allowed())
+    {
+        return 0;
+    }
     radar_sector_flash_t stored;
     flash_read_page(RADAR_BOUNDARY_FLASH_ADDR, sizeof(stored), (u8 *)&stored);
 
@@ -1289,6 +1346,11 @@ static int radar_sector_load_from_flash(void)
 
 static void radar_sector_save_to_flash(void)
 {
+    LOG_D("radar_sector_save_to_flash");
+    if (!radar_flash_access_allowed())
+    {
+        return;
+    }
     radar_sector_flash_t stored;
     stored.magic             = RADAR_SECTOR_FLASH_MAGIC;
     stored.center_x_mm       = g_radar_sector.center_x_mm;
@@ -1306,6 +1368,11 @@ static void radar_sector_save_to_flash(void)
 
 void app_radar_clear_install_height_and_record_flash(void)
 {
+    LOG_D("app_radar_clear_install_height_and_record_flash");
+    if (!radar_flash_access_allowed())
+    {
+        return;
+    }
     g_radar_install_height_mm  = (s32)RADAR_INSTALL_HEIGHT_DEFAULT_MM;
     g_radar_install_height_set = 0;
 
@@ -1403,6 +1470,11 @@ static void RadarSessionOnMotion(u32 now_tick)
 
 void app_radar_set_install_height_mm(s32 height_mm)
 {
+    LOG_D("app_radar_set_install_height_mm");
+    if (!radar_flash_access_allowed())
+    {
+        return;
+    }
     if (height_mm < 800)
     {
         height_mm = 800;

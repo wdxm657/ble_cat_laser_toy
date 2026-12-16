@@ -59,16 +59,25 @@ void app_enter_ota_mode(void)
  */
 void app_ota_result(int result)
 {
-    /* Let the OTA stack finish without waiting or erasing application data here. */
     LOG_D("[APP][OTA] result=%d success=%d", result, result == OTA_SUCCESS);
     app_ctrl_send_ota_status(result == OTA_SUCCESS ? 2 : 3);
-    LOG_D("[APP][OTA] result callback done");
+    if (result != OTA_SUCCESS)
+    {
+        return;
+    }
+
+    /* Hold the success callback for pre-reboot Flash diagnostics. */
+    // LOG_D("[APP][OTA] sampling downloaded image before reboot");
     // while (1)
     // {
-    //     sleep_ms(1000);
-    //     LOG_D("[APP][OTA] wait................");
+    //     u32 sample_tick = clock_time();
+    //     app_ctrl_print_downloaded_ota_md5();
+    //     u32 elapsed_ms = (clock_time() - sample_tick) / CLOCK_SYS_CLOCK_1MS;
+    //     if (elapsed_ms < 1000)
+    //     {
+    //         sleep_ms(1000 - elapsed_ms);
+    //     }
     // }
-    
 }
 
 #endif

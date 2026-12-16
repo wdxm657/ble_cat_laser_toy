@@ -133,6 +133,10 @@ extern u8 g_ctrlTxBuf[CTRL_TX_MAX_LEN];
  * @brief   Initialize control module
  */
 void app_ctrl_init(void);
+#if (BLE_OTA_SERVER_ENABLE)
+void app_ctrl_print_ota_md5(void);
+void app_ctrl_print_downloaded_ota_md5(void);
+#endif
 
 /**
  * @brief   Poll motor direction control limit and notify APP when reached

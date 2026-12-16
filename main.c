@@ -76,16 +76,16 @@ _attribute_ram_code_sec_noinline_
 
     clock_init(SYS_CLK_TYPE);
 
-#if (MODULE_WATCHDOG_ENABLE)
-    wd_set_interval_ms(WATCHDOG_INIT_TIMEOUT, CLOCK_SYS_CLOCK_1MS);
-    wd_start();
-#endif
 
     gpio_init(!deepRetWakeUp);  // analog resistance will keep available in deepSleep mode, so no need initialize again
     /* The first debug print configures TX. gpio_init() would overwrite it. */
     LOG_D("[BOOT] deepRet=%d wakeup=0x%x ana0=0x%x",
           deepRetWakeUp, pm_get_wakeup_src(), analog_read(DEEP_ANA_REG0));
 
+#if (MODULE_WATCHDOG_ENABLE)
+    wd_set_interval_ms(WATCHDOG_INIT_TIMEOUT, CLOCK_SYS_CLOCK_1MS);
+    wd_start();
+#endif
 #if (PM_DEEPSLEEP_RETENTION_ENABLE)
     if (deepRetWakeUp)
     {

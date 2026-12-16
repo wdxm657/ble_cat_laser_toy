@@ -16,6 +16,10 @@
 #include "app_att.h"
 #include "app_ctrl.h"
 #include "app_vib_data.h"
+#include "app_ui.h"
+#if (BLE_OTA_SERVER_ENABLE)
+#include "ota_md5.h"
+#endif
 
 #if (UI_STEP_MOTOR_ENABLE)
 #include "StepMotor.h"
@@ -1292,7 +1296,7 @@ static int app_ctrl_handle_radar_track_speed(u8 seq, u8 *payload, u16 len)
 /** 固件版本号（大端：MAJOR.MINOR.PATCH） */
 #define APP_FIRMWARE_VERSION_MAJOR 1
 #define APP_FIRMWARE_VERSION_MINOR 0
-#define APP_FIRMWARE_VERSION_PATCH 96
+#define APP_FIRMWARE_VERSION_PATCH 100
 #define APP_FIRMWARE_VERSION       ((APP_FIRMWARE_VERSION_MAJOR << 16) | (APP_FIRMWARE_VERSION_MINOR << 8) | APP_FIRMWARE_VERSION_PATCH)
 
 
@@ -1318,6 +1322,71 @@ void app_ctrl_send_ota_status(u8 status)
     u8 pl[1] = {status};
     app_ctrl_send(CTRL_MSG_TYPE_EVENT, CTRL_CMD_OTA_STATUS_EVENT, 0, pl, sizeof(pl));
 }
+
+#if (BLE_OTA_SERVER_ENABLE)
+static void app_ctrl_print_image_md5(u32 base, u8 normalize_boot_flag)
+{
+    const u32 slot_size = ota_program_bootAddr;
+    u32 size;
+    if (!slot_size || slot_size > USER_FLASH_START_ADDR / 2 || (base != 0 && base != slot_size)) {
+        LOG_D("[OTA][MD5] invalid slot base=0x%x capacity=0x%x", base, slot_size);
+        return;
+    }
+    flash_read_page(base + 0x18, sizeof(size), (u8 *)&size);
+    if (size < 0x20 || size > slot_size) {
+        LOG_D("[OTA][MD5] invalid image size: addr=0x%x fw_size=0x%x capacity=0x%x",
+              base + 0x18, size, slot_size);
+        return;
+    }
+
+    LOG_D("[OTA][MD5] begin: Flash range [0x%x, 0x%x), size=%d bytes",
+          base, base + size, (int)size);
+    u32 start_tick = clock_time();
+    u8 boot_flag = 0;
+    u32 state[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    u8 block[64];
+    u32 offset = 0;
+    for (; size - offset >= sizeof(block); offset += sizeof(block)) {
+        flash_read_page(base + offset, sizeof(block), block);
+#if (DEBUG_MODE)
+        if (offset == 0) {
+            boot_flag = block[8];
+        }
+#endif
+        if (offset == 0 && normalize_boot_flag) {
+            block[8] = 0x4b;
+        }
+        ota_md5_block(state, block);
+    }
+    if (offset < size) {
+        flash_read_page(base + offset, size - offset, block);
+    }
+    ota_md5_finish(state, block, size);
+
+    static const char hex[] = "0123456789abcdef";
+    char digest[33];
+    for (unsigned i = 0; i < 16; ++i) {
+        u8 byte = (u8)(state[i / 4] >> (8 * (i % 4)));
+        digest[2 * i] = hex[byte >> 4];
+        digest[2 * i + 1] = hex[byte & 15];
+    }
+    digest[32] = '\0';
+    LOG_D("[OTA][MD5] done: bytes=%d boot_flag=0x%x hashed_boot_flag=0x%x elapsed_ms=%d",
+          (int)size, boot_flag, normalize_boot_flag ? 0x4b : boot_flag,
+          (int)((clock_time() - start_tick) / CLOCK_SYS_CLOCK_1MS));
+    LOG_D("[OTA][MD5] %s", digest);
+}
+
+void app_ctrl_print_ota_md5(void)
+{
+    app_ctrl_print_image_md5(ota_program_offset ? 0 : ota_program_bootAddr, 0);
+}
+
+void app_ctrl_print_downloaded_ota_md5(void)
+{
+    app_ctrl_print_image_md5(ota_program_offset, 1);
+}
+#endif
 
 // ----------------------- handler: radar debug get boundary -----------------------
 static int app_ctrl_handle_radar_debug_get_boundary(u8 seq, u8 *payload, u16 len)
@@ -1774,6 +1843,20 @@ void app_ctrl_onRx(u8 *data, u16 len)
         app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, rsp, sizeof(rsp));
         return;
     }
+
+#if (BLE_OTA_SERVER_ENABLE)
+    if (ota_is_working &&
+        (cmdId == CTRL_CMD_PLAY_RECORD_GET ||
+         cmdId == CTRL_CMD_PLAY_RECORD_DELETE ||
+         cmdId == CTRL_CMD_UID_GET ||
+         cmdId == CTRL_CMD_RADAR_RESET_FLASH_CONFIG))
+    {
+        u8 rsp[1] = {CTRL_STATUS_REJECT_ERROR};
+        LOG_D("[FLASH][GUARD] reject ctrl cmd=0x%02x during OTA", cmdId);
+        app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, rsp, sizeof(rsp));
+        return;
+    }
+#endif
 
     /* 重复 seq 检测：相同 seq 表示 APP 重发，回复上次缓存的响应 */
     {

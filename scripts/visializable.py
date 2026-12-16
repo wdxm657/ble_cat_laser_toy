@@ -253,6 +253,8 @@ CMD_OTA_END = 0xFF02
 # OTA data packet: Adr_Index(2) + Data(16) + CRC16(2) = 20 bytes
 OTA_PDU_DATA_LEN = 16
 OTA_PDU_TOTAL_LEN = 20
+OTA_BATCH_SIZE = 16
+OTA_BATCH_PAUSE_S = 0.002
 
 # OTA timeout default (seconds)
 OTA_TIMEOUT_DEFAULT_S = 30
@@ -482,11 +484,11 @@ class RadarVisualizer:
         self._ota_trigger_queue.put(fw_path)
         return True
 
-    def _set_ota_progress(self, progress: float, status: str) -> None:
+    def _set_ota_progress(self, progress: float, status: str, *, finished: bool = False) -> None:
         with self._lock:
             self._ota_progress = max(0.0, min(1.0, progress))
             self._ota_status = status
-            if progress >= 1.0:
+            if finished:
                 self._ota_running = False
 
     def _ota_abort(self, reason: str) -> None:
@@ -872,9 +874,11 @@ class RadarVisualizer:
         Must be called from within an active BleakClient context.
         """
         def _ota_log(msg: str) -> None:
+            stamp = datetime.datetime.now().isoformat(sep=" ", timespec="milliseconds")
+            line = f"[{stamp}] [OTA] {msg}"
             with self._lock:
-                self.ctrl_lines.append(f"[OTA] {msg}")
-                self.ble_log_lines.append(f"[OTA] {msg}")
+                self.ctrl_lines.append(line)
+                self.ble_log_lines.append(line)
 
         _ota_log("开始 OTA 流程")
 
@@ -886,11 +890,18 @@ class RadarVisualizer:
             return
 
         _ota_log(f"OTA characteristic 已找到: {ota_char.uuid}, handle={ota_char.handle}")
+        if not {"read", "write-without-response"}.issubset(ota_char.properties):
+            self._ota_abort("OTA 特征值需要支持读取和无响应写入")
+            return
 
         # Read firmware file
         fw_size = 0
-        with open(fw_path, "rb") as f:
-            fw_data = f.read()
+        try:
+            with open(fw_path, "rb") as f:
+                fw_data = f.read()
+        except OSError as ex:
+            self._ota_abort(f"读取固件失败: {ex}")
+            return
         if len(fw_data) < 4:
             _ota_log("固件文件无效（太小）")
             self._ota_abort("固件文件无效（太小）")
@@ -904,8 +915,9 @@ class RadarVisualizer:
             self._ota_abort(f"读取固件大小失败: {ex}")
             return
 
-        if fw_size > len(fw_data):
-            fw_size = len(fw_data)
+        if fw_size != len(fw_data) or fw_data[8:12] != b"KNLT" or (fw_size - 4) % OTA_PDU_DATA_LEN:
+            self._ota_abort("固件格式无效，需使用带 CRC32 尾部的 Telink BIN")
+            return
 
         # Firmware_size at bin offset 0x18 includes the 4-byte CRC32 trailer.
         # tl_check_fw2.exe has now correctly appended CRC32 in the .bin file.
@@ -925,9 +937,8 @@ class RadarVisualizer:
 
         # CRC32 from binary — computed by tl_check_fw2.exe, matching library.
         fw_crc32 = struct.unpack('<I', fw_data[fw_size - 4:fw_size])[0]
-        if total_data_packets < 1:
-            _ota_log("固件数据为空")
-            self._ota_abort("固件数据为空")
+        if total_data_packets > CMD_OTA_VERSION:
+            self._ota_abort("固件包数超出 OTA 索引范围")
             return
 
         # Dump 5 offsets (known to differ between OLD and NEW firmware)
@@ -956,6 +967,8 @@ class RadarVisualizer:
 
         # 4. Send OTA_START command (opcode 0xFF01, no payload)
         start_cmd = build_ota_cmd(CMD_OTA_START)
+        loop = asyncio.get_running_loop()
+        ota_start = loop.time()
         _ota_log("发送 OTA_START (0xFF01)")
         try:
             await client.write_gatt_char(ota_char, start_cmd, response=False)
@@ -968,14 +981,13 @@ class RadarVisualizer:
         # Wait for device to enter OTA mode and finish flash erase setup.
         # The device may stall during erase, so give it enough time to avoid supervision timeout.
         _ota_log("等待设备 OTA 准备...")
-        if not await self._ota_wait(client, 2.0):
+        if not await self._ota_wait(client, 1.0):
             return
         _ota_log("连接正常，开始发送数据")
 
         # 5. Send all OTA data packets.
-        # Use Write Command (response=False) and a short delay between packets.
-        # The delay prevents Windows BLE TX buffer overflow while keeping high throughput.
-        _ota_log(f"开始发送 {total_data_packets} 个数据包 (每包间隔 ~2ms)")
+        _ota_log(f"开始提交 {total_data_packets} 包，每 {OTA_BATCH_SIZE} 包暂停 {OTA_BATCH_PAUSE_S * 1000:g} ms")
+        data_start = loop.time()
         sent = 0
         last_report = 0
         for i in range(total_data_packets):
@@ -1003,23 +1015,47 @@ class RadarVisualizer:
             if progress_pct >= last_report + 1 or i == 0:
                 last_report = progress_pct
                 self._set_ota_progress(
-                    progress * 0.95,
-                    f"OTA 发送中... {sent}/{total_data_packets} ({progress * 100:.1f}%)",
+                    progress,
+                    f"提交固件数据 {sent}/{total_data_packets} ({progress * 100:.1f}%)",
                 )
 
-            if not await self._ota_wait(client, 0.002):
-                return
+            if sent < total_data_packets and sent % OTA_BATCH_SIZE == 0:
+                if not await self._ota_wait(client, OTA_BATCH_PAUSE_S):
+                    return
 
-        _ota_log(f"数据包发送完毕: {total_data_packets} 包, 等待 TX buffer 排空...")
-        if not await self._ota_wait(client, 1.0):
+        last_submitted = loop.time()
+        _ota_log(f"数据提交完成，共 {total_data_packets} 包，耗时 {last_submitted - data_start:.3f}s")
+        _ota_log("发起非缓存 OTA 特征值读取")
+        read_start = loop.time()
+        read_task = asyncio.create_task(client.read_gatt_char(ota_char, use_cached=False))
+        try:
+            while not read_task.done():
+                elapsed = loop.time() - read_start
+                if elapsed >= OTA_TIMEOUT_DEFAULT_S:
+                    raise TimeoutError("设备未在规定时间内响应")
+                self._set_ota_progress(1.0, f"数据已提交，等待设备响应（{elapsed:.1f}s）")
+                if not await self._ota_wait(client, 0):
+                    return
+                await asyncio.wait({read_task}, timeout=min(0.1, OTA_TIMEOUT_DEFAULT_S - elapsed))
+                if not read_task.done():
+                    await self._ble_send_control(client)
+            read_task.result()
+        except Exception as ex:
+            message = f"OTA 读检查失败，耗时 {loop.time() - read_start:.3f}s：{ex}"
+            _ota_log(message)
+            self._ota_abort(message)
             return
-        _ota_log("TX buffer 已排空")
+        finally:
+            if not read_task.done():
+                read_task.cancel()
+            await asyncio.gather(read_task, return_exceptions=True)
+        _ota_log(f"OTA 特征值读取完成，耗时 {loop.time() - read_start:.3f}s")
 
         # adr_index_max = last data packet index (per OTA doc: "最大的adr_index值")
         max_adr_index = total_data_packets - 1
-        if not await self._ota_wait(client, 0.5):
+        if not await self._ota_wait(client, 0):
             return
-        self._set_ota_progress(0.95, "OTA 数据发送完毕，发送 OTA_END...")
+        self._set_ota_progress(1.0, "设备已响应，提交 OTA_END...")
 
         # 8. Send OTA_END command, retry once if needed
         # OTA_END payload: adr_index_max(2 LE) + ~adr_index_max(2 LE)
@@ -1029,8 +1065,14 @@ class RadarVisualizer:
         _ota_log(f"发送 OTA_END (0xFF02): adr_index_max=0x{max_adr_index:04X}, xor=0x{adr_max_xor:04X}")
         for retry in range(2):
             try:
+                end_start = loop.time()
                 await client.write_gatt_char(ota_char, end_cmd, response=False)
-                _ota_log(f"OTA_END 已发送 (第{retry + 1}次)")
+                end_submitted = loop.time()
+                tail_time = end_submitted - last_submitted
+                _ota_log(f"OTA_END 已提交，写入耗时 {end_submitted - end_start:.3f}s，"
+                         f"距末包 {tail_time:.3f}s，OTA 总提交耗时 {end_submitted - ota_start:.3f}s")
+                if tail_time > 1.0:
+                    _ota_log("末包提交到 OTA_END 超过 1 秒")
                 break
             except Exception as ex:
                 if retry == 0:
@@ -1048,9 +1090,9 @@ class RadarVisualizer:
 
         self._set_ota_progress(
             1.0,
-            f"OTA 完成! 共 {total_data_packets} 数据包 + END, 设备将重启.",
+            "OTA_END 已提交，升级结果以设备日志为准",
+            finished=True,
         )
-        _ota_log("OTA 流程完成，设备应重启")
 
     def _apply_ble_log_bytes(self, data: bytes) -> None:
         if not data:
@@ -1962,9 +2004,7 @@ class CtrlServiceWindow(QtWidgets.QMainWindow):
             if ota_status:
                 self._ota_progress_bar.setValue(int(ota_progress * 100))
                 self._ota_status_label.setText(ota_status)
-            # Re-enable OTA button if OTA completed (progress >= 1.0)
-            if ota_progress >= 1.0 and ota_status and "失败" not in ota_status:
-                self._ota_start_btn.setEnabled(bool(self._ota_selected_fw))
+            self._ota_start_btn.setEnabled(bool(self._ota_selected_fw))
 
 
 class RadarNightWindow(QtWidgets.QMainWindow):

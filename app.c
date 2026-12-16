@@ -136,6 +136,13 @@ static u32 app_soft_power_crc32(const u8 *data, u32 len)
 
 void app_save_power_state_to_flash(void)
 {
+#if (BLE_OTA_SERVER_ENABLE)
+    if (ota_is_working)
+    {
+        LOG_D("[FLASH][GUARD] skip power state save during OTA");
+        return;
+    }
+#endif
     soft_power_flash_t stored;
     stored.magic       = SOFT_POWER_FLASH_MAGIC;
     stored.power_on    = g_app_power_on ? 1 : 0;
@@ -982,6 +989,7 @@ _attribute_no_inline_ void user_init_normal(void)
     LOG_D("[APP][OTA] server init begin, layout=0x%x", blc_ota_getCurrentUsedMultipleBootAddress());
     blc_ota_initOtaServer_module();
     LOG_D("[APP][OTA] server init done");
+    app_ctrl_print_ota_md5();
     blc_ota_setOtaProcessTimeout(180);  // set OTA whole process timeout (150s for ~125KB FW)
     blc_ota_registerOtaStartCmdCb(app_enter_ota_mode);
     blc_ota_registerOtaFirmwareVersionReqCb(app_get_firmware_version);
@@ -1209,7 +1217,7 @@ void                           app_flash_protection_operation(u8 flash_op_evt, u
          * "op addr_begin" to "op addr_end" is in locking block area.
          * In this sample code, we protect whole flash area for old and new firmware, so here we do not need judge "op addr_begin" and "op addr_end",
          * must unlock flash */
-        BLE_LOG_D("[FLASH][PROT] OTA write new FW begin, unlock flash");
+        LOG_D("[FLASH][PROT] OTA write new FW begin, unlock flash");
         flash_unlock();
     }
     else if (flash_op_evt == FLASH_OP_EVT_STACK_OTA_WRITE_NEW_FW_END)
