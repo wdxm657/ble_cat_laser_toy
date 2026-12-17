@@ -378,6 +378,14 @@ void task_terminate(u8 e, u8 *p, int n)  //*p is terminate reason
     {
         LOG_D("[APP][TERMINATE] reason=0x%02x", pEvt->terminate_reason);
     }
+#if (BLE_OTA_SERVER_ENABLE)
+    if (ota_is_working)
+    {
+        LOG_D("[APP][OTA] BLE disconnected, rebooting");
+        start_reboot();
+        return;
+    }
+#endif
 #if (PM_DEEPSLEEP_ENABLE)
     // user has push terminate pkt to ble TX buffer before deepsleep
     if (sendTerminate_before_enterDeep == 1)
