@@ -416,6 +416,12 @@ static void resp_cache_save(const u8 *frame, u8 len, u8 seq)
 
 static int resp_cache_resend(u8 cmdId, u8 seq)
 {
+    #if (BLE_OTA_SERVER_ENABLE)
+        if (ota_is_working)
+        {
+            return 0;
+        }
+    #endif
     for (u8 i = 0; i < RESP_CACHE_SIZE; i++)
     {
         if (g_resp_cache[i].used &&
@@ -435,6 +441,12 @@ static int resp_cache_resend(u8 cmdId, u8 seq)
 // ----------------------- log output via dedicated Log TX characteristic (0x03 UUID) -----------------------
 void app_ctrl_log_send_bytes(const u8 *data, u16 len)
 {
+    // #if (BLE_OTA_SERVER_ENABLE)
+    //     if (ota_is_working)
+    //     {
+    //         return;
+    //     }
+    // #endif
     if (!data || len == 0)
         return;
     if (BLS_CONN_HANDLE == 0xFFFF)
@@ -457,6 +469,12 @@ void app_ctrl_log_send_bytes(const u8 *data, u16 len)
 // ----------------------- sending -----------------------
 int app_ctrl_send(u8 msgType, u8 cmdId, u8 seq, u8 *payload, u16 payloadLen)
 {
+    #if (BLE_OTA_SERVER_ENABLE)
+        if (ota_is_working)
+        {
+            return 0;
+        }
+    #endif
     u16 headerLen = 1 + 1 + 1 + 1 + 2;  // version + msgType + cmdId + seq + payloadLen
     u16 totalLen  = headerLen + payloadLen;
 
@@ -1296,7 +1314,7 @@ static int app_ctrl_handle_radar_track_speed(u8 seq, u8 *payload, u16 len)
 /** 固件版本号（大端：MAJOR.MINOR.PATCH） */
 #define APP_FIRMWARE_VERSION_MAJOR 1
 #define APP_FIRMWARE_VERSION_MINOR 0
-#define APP_FIRMWARE_VERSION_PATCH 100
+#define APP_FIRMWARE_VERSION_PATCH 107
 #define APP_FIRMWARE_VERSION       ((APP_FIRMWARE_VERSION_MAJOR << 16) | (APP_FIRMWARE_VERSION_MINOR << 8) | APP_FIRMWARE_VERSION_PATCH)
 
 
@@ -1843,20 +1861,6 @@ void app_ctrl_onRx(u8 *data, u16 len)
         app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, rsp, sizeof(rsp));
         return;
     }
-
-#if (BLE_OTA_SERVER_ENABLE)
-    if (ota_is_working &&
-        (cmdId == CTRL_CMD_PLAY_RECORD_GET ||
-         cmdId == CTRL_CMD_PLAY_RECORD_DELETE ||
-         cmdId == CTRL_CMD_UID_GET ||
-         cmdId == CTRL_CMD_RADAR_RESET_FLASH_CONFIG))
-    {
-        u8 rsp[1] = {CTRL_STATUS_REJECT_ERROR};
-        LOG_D("[FLASH][GUARD] reject ctrl cmd=0x%02x during OTA", cmdId);
-        app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, rsp, sizeof(rsp));
-        return;
-    }
-#endif
 
     /* 重复 seq 检测：相同 seq 表示 APP 重发，回复上次缓存的响应 */
     {

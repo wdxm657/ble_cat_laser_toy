@@ -69,6 +69,9 @@ void proc_button (u8 e, u8 *p, int n);
  * @return     none
  */
 void app_enter_ota_mode(void);
+#if (BLE_OTA_SERVER_ENABLE && UI_RADAR_ENABLE)
+void app_ota_test_task(void);
+#endif
 
 
 /**

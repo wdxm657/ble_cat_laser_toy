@@ -153,6 +153,7 @@ void app_ctrl_onRx(u8 *data, u16 len);
 void app_ctrl_on_ble_connected(void);
 void app_ctrl_notify_play_record_changed(void);
 void app_ctrl_task(void);
+void app_ctrl_radar_boundary_enter(void);
 
 /**
  * @brief   Send one control frame to APP via CTRL_TX characteristic
