@@ -45,10 +45,10 @@ _attribute_data_retention_ int ota_is_working = 0;
  */
 void app_enter_ota_mode(void)
 {
+    app_ctrl_send_ota_status(1);  // 更新中
     ota_is_working = 1;
     BLE_LOG_D("[APP][OTA] Enter OTA mode");
     BLE_LOG_D("[APP][OTA] multiBootAddr=0x%05x", blc_ota_getCurrentUsedMultipleBootAddress());
-    app_ctrl_send_ota_status(1);  // 更新中
 }
 
 /**
@@ -59,6 +59,8 @@ void app_enter_ota_mode(void)
  */
 void app_ota_result(int result)
 {
+    ota_is_working = 0;
+    app_save_power_state_to_flash();
     LOG_D("[APP][OTA] result=%d success=%d", result, result == OTA_SUCCESS);
     app_ctrl_send_ota_status(result == OTA_SUCCESS ? 2 : 3);
     if (result != OTA_SUCCESS)
